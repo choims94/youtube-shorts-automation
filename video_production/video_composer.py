@@ -35,6 +35,14 @@ except ImportError:
     ImageClip = None       # type: ignore
     TextClip = None        # type: ignore
 
+# OpenCV는 Ken Burns 효과용 (lazy import)
+HAS_CV2 = False
+try:
+    import cv2
+    HAS_CV2 = True
+except ImportError:
+    cv2 = None  # type: ignore
+
 from content_generation.tts_engine import TTSEngine
 from utils.korean_font_manager import setup_korean_font, KoreanFontManager
 from utils.korean_tts_optimizer import optimize_tts_text
@@ -285,19 +293,269 @@ class VideoComposer:
             self.logger.error(f"차트 생성 실패: {e}")
             return None
     
+    # =========================================================================
+    # Ken Burns 효과 (클래스 메서드)
+    # =========================================================================
+
+    def _apply_ken_burns_effect(
+        self,
+        image_path: str,
+        duration: float,
+        zoom_direction: str = "in",
+    ) -> Optional[Any]:
+        """
+        Ken Burns 효과를 적용한 VideoClip 생성
+        (줌인/줌아웃 부드러운 애니메이션)
+
+        Args:
+            image_path: 이미지 파일 경로
+            duration: 효과 지속 시간 (초)
+            zoom_direction: "in" 또는 "out"
+
+        Returns:
+            VideoClip (성공 시) 또는 None (실패 시)
+        """
+        if not HAS_CV2 or not HAS_MOVIEPY or cv2 is None:
+            self.logger.warning("OpenCV 또는 MoviePy 없음 — Ken Burns 불가")
+            return None
+
+        image = cv2.imread(str(image_path))
+        if image is None:
+            self.logger.error(f"이미지 로드 실패: {image_path}")
+            return None
+        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+
+        if zoom_direction == "in":
+            zoom_start, zoom_end = 1.0, 1.15
+        else:
+            zoom_start, zoom_end = 1.15, 1.0
+
+        # Ken Burns 프레임 캐시
+        frames = _ken_burns_compute_frames(image, duration, zoom_start, zoom_end, self.fps)
+
+        def make_frame(t):
+            idx = min(int(t * self.fps), len(frames) - 1)
+            return frames[idx]
+
+        clip = VideoClip(make_frame=make_frame, duration=duration)
+        return clip
+
+    def _frame_array_to_clip(self, frame: np.ndarray, duration: float) -> Optional[Any]:
+        """numpy 배열 → 정적 VideoClip 변환"""
+        if not HAS_MOVIEPY:
+            return None
+
+        def make_frame(t):
+            return frame
+        return VideoClip(make_frame=make_frame, duration=duration)
+
+    # =========================================================================
+    # AI 비주얼 파이프라인 통합 (주제 → 완성 영상)
+    # =========================================================================
+
+    def create_video_with_images(
+        self,
+        script: str,
+        script_data: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """
+        주제 기반 자동 영상 생성 파이프라인 (통합)
+
+        1. VisualPlanner: 대본 분석 → 장면별 프롬프트
+        2. ImageGenerator: Flux AI + Pexels 이미지 생성
+        3. EffectSelector: 상황별 효과 적용
+        4. MoviePy: 최종 렌더링
+        """
+        from video_production.visual_planner import VisualPlanner
+        from video_production.image_generator import ImageGenerator
+        from video_production.cost_tracker import CostTracker
+        from video_production.effect_selector import EffectSelector, EffectType
+        from video_production.mosaic_composer import DynamicMosaicComposer
+        from pathlib import Path as _Path
+
+        # AI 비주얼 설정 로드
+        ai_config = self.video_config.get('ai_visuals', {})
+        cost_config = ai_config.get('cost_control', {})
+
+        # 초기화
+        planner = VisualPlanner()
+        cost_tracker = CostTracker(
+            max_cost=cost_config.get('max_cost_per_video', 1.00),
+            cost_per_image=cost_config.get('cost_per_flux_image', 0.04),
+        )
+        generator = ImageGenerator(
+            pexels_api_key=os.getenv("PEXELS_API_KEY"),
+        )
+        effect_selector = EffectSelector()
+        mosaic = DynamicMosaicComposer(self.resolution[0], self.resolution[1])
+
+        self.logger.info("=== AI 비주얼 파이프라인 시작 ===")
+
+        # 1. 대본 분석
+        manifest = planner.create_manifest(script)
+        segments = manifest["segments"]
+        self.logger.info(f"장면 분석 완료: {len(segments)}개")
+
+        # 2. 이미지 생성 (배치)
+        image_dir = self.temp_dir / f"images_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        image_results = generator.generate_batch(segments, cost_tracker, str(image_dir))
+        self.logger.info(f"이미지 생성 완료: {len(image_results)}장")
+
+        # 3. 효과 적용 영상 클립 생성
+        video_clips = []
+        for seg_data, img_info in zip(segments, image_results):
+            seg_type = seg_data["type"]
+            img_path = img_info.get("image_path")
+
+            if not img_path or not _Path(img_path).exists():
+                continue
+
+            effect = effect_selector.select(seg_type)
+            params = effect_selector.get_params(effect)
+            seg_dur = seg_data.get("estimated_duration", 3.0)
+
+            if effect == EffectType.KEN_BURNS:
+                clip = self._apply_ken_burns_effect(
+                    img_path,
+                    duration=seg_dur,
+                    zoom_direction="in" if seg_type == "tension" else "out",
+                )
+                if clip:
+                    video_clips.append(clip)
+                else:
+                    # Ken Burns 실패 시 정적 이미지로 Fallback
+                    video_clips.append(ImageClip(img_path, duration=seg_dur))
+
+            elif effect == EffectType.SLIDESHOW:
+                video_clips.append(ImageClip(img_path, duration=seg_dur))
+
+            elif effect == EffectType.MOSAIC:
+                # 클라이맥스: 모든 이미지로 모자이크
+                related = [
+                    r["image_path"] for r in image_results
+                    if r.get("image_path") and _Path(r["image_path"]).exists()
+                ]
+                frame = mosaic.compose(related, overlay_text=seg_data["text"][:30])
+                clip = self._frame_array_to_clip(frame, duration=seg_dur)
+                if clip:
+                    video_clips.append(clip)
+                else:
+                    video_clips.append(ImageClip(img_path, duration=seg_dur))
+
+        # 4. 음성 생성 및 합성
+        audio_path = self._generate_audio(script_data or {"script": script})
+        audio_clip = AudioFileClip(audio_path)
+        total_duration = audio_clip.duration
+
+        # 5. 영상 클립 연결
+        if video_clips:
+            from moviepy.editor import concatenate_videoclips
+            main_video = concatenate_videoclips(video_clips, method="compose")
+            if main_video.duration < total_duration:
+                main_video = main_video.set_duration(total_duration)
+            elif main_video.duration > total_duration:
+                main_video = main_video.subclip(0, total_duration)
+        else:
+            main_video = self._create_background().set_duration(total_duration)
+
+        # 6. 텍스트 오버레이 + 법적 고지
+        text_clips = self._create_text_overlays({
+            "script": script,
+            "metadata": {"channel_name": "자동매매봇 개발일지"}
+        })
+        final_clips = [main_video] + text_clips
+
+        final_video = CompositeVideoClip(final_clips, size=self.resolution)
+        final_video = final_video.set_audio(audio_clip)
+
+        # 7. 렌더링
+        output_filename = f"shorts_ai_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4"
+        output_path = self.output_dir / output_filename
+
+        self.logger.info(f"AI 비주얼 영상 렌더링: {output_path}")
+        final_video.write_videofile(
+            str(output_path),
+            fps=self.fps,
+            codec=self.video_codec,
+            audio_codec=self.audio_codec,
+            bitrate=self.video_bitrate,
+            audio_bitrate=self.audio_bitrate,
+            preset=self.preset,
+            temp_audiofile=str(self.temp_dir / 'temp_audio_ai.m4a'),
+            remove_temp=True,
+            verbose=False,
+            logger=None,
+        )
+
+        # 8. 리소스 정리
+        audio_clip.close()
+        final_video.close()
+
+        self.logger.info(f"AI 비주얼 영상 생성 완료: {output_path}")
+        self.logger.info(cost_tracker.get_report())
+        return str(output_path)
+
+    # =========================================================================
+
     def test_connection(self) -> bool:
         """영상 생성 환경 테스트"""
         try:
             # MoviePy 기본 기능 테스트
             test_clip = ColorClip(size=(100, 100), color=(255, 0, 0), duration=1)
             test_clip.close()
-            
+
             self.logger.info("영상 제작 환경 테스트 성공")
             return True
-            
+
         except Exception as e:
             self.logger.error(f"영상 제작 환경 테스트 실패: {e}")
             return False
+
+
+def _ken_burns_compute_frames(
+    image_array: np.ndarray,
+    duration: float,
+    zoom_start: float = 1.0,
+    zoom_end: float = 1.15,
+    fps: int = 30,
+) -> List[np.ndarray]:
+    """
+    Ken Burns 효과를 위한 프레임 배열 계산
+
+    Args:
+        image_array: 원본 이미지 (H, W, 3)
+        duration: 효과 지속 시간 (초)
+        zoom_start: 시작 확대율 (1.0 = 원본)
+        zoom_end: 종료 확대율
+        fps: 초당 프레임 수
+
+    Returns:
+        변환된 프레임 배열 목록 (각각 H, W, 3)
+    """
+    h, w = image_array.shape[:2]
+    total_frames = int(duration * fps)
+    frames = []
+
+    for i in range(total_frames):
+        t = i / total_frames  # 0.0 → 1.0
+        t_smooth = t * t * (3 - 2 * t)  # ease-in-out
+
+        zoom = zoom_start + (zoom_end - zoom_start) * t_smooth
+        new_w = int(w * zoom)
+        new_h = int(h * zoom)
+
+        if zoom > 1.0:
+            import cv2
+            resized = cv2.resize(image_array, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+            y0 = (new_h - h) // 2
+            x0 = (new_w - w) // 2
+            cropped = resized[y0:y0+h, x0:x0+w]
+        else:
+            cropped = image_array.copy()
+
+        frames.append(cropped)
+
+    return frames
 
 
 if __name__ == "__main__":

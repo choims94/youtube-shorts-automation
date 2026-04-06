@@ -250,6 +250,70 @@ class ShortsAutomationPipeline:
             console.print(f"[red]❌ 파이프라인 실패: {e}[/red]")
             return False
     
+    def run_ai_visual_mode(self, topic: Optional[str] = None, content_format: Optional[str] = None, dry_run: bool = False) -> bool:
+        """AI 비주얼 모드 — 주제만 입력하면 영상 완성"""
+        console.print("[bold cyan]🎨 AI 비주얼 파이프라인 실행 중...[/bold cyan]")
+        
+        try:
+            # 1. 주제 입력 (없으면 프롬프트)
+            if not topic:
+                topic = console.input("[yellow]📝 영상 주제를 입력하세요: [/yellow]")
+            if not topic:
+                console.print("[red]주제가 필요합니다.[/red]")
+                return False
+            
+            console.print(f"1. 주제: [bold]{topic}[/bold]")
+            
+            # 2. 대본 생성
+            console.print("2. Claude AI로 대본 생성...")
+            script_data = self.script_generator.generate_script(
+                trading_data={"topic": topic},
+                content_format=content_format or self.config.get('active_format', 'format_b')
+            )
+            if not script_data or 'script' not in script_data:
+                console.print("[red]❌ 대본 생성 실패[/red]")
+                return False
+            
+            script_text = script_data.get('script', '')
+            console.print(f"[dim]대본: {script_text[:100]}...[/dim]")
+            
+            # 3. AI 비주얼 영상 생성
+            console.print("3. AI 비주얼 영상 합성 (이미지+효과 자동)...")
+            output_path = self.video_composer.create_video_with_images(
+                script=script_text,
+                script_data=script_data,
+            )
+            
+            console.print(f"[green]✅ 영상 생성 완료: {output_path}[/green]")
+            
+            # 4. 품질 검증 (선택적)
+            console.print("4. 자동 품질 검증...")
+            auto_check = self.quality_checker.run_auto_checks(output_path, script_data)
+            if auto_check.passed:
+                console.print("[green]✅ 품질 검증 통과[/green]")
+            else:
+                console.print(f"[yellow]⚠️ 품질 경고: {auto_check.failed_checks}[/yellow]")
+            
+            if not dry_run:
+                console.print("5. YouTube 업로드...")
+                upload_result = self.youtube_uploader.upload_video(
+                    video_path=output_path,
+                    script_data=script_data
+                )
+                if upload_result:
+                    console.print(f"[green]✅ 업로드 성공! Video ID: {upload_result.get('video_id', 'N/A')}[/green]")
+                    self.performance_tracker.start_tracking(upload_result.get('video_id', ''))
+                else:
+                    console.print("[yellow]⚠️ 업로드 실패 (로컬 파일은 보존됨)[/yellow]")
+            
+            return True
+            
+        except Exception as e:
+            console.print(f"[red]❌ AI 비주얼 모드 실패: {e}[/red]")
+            if self.config.get('mode', {}).get('debug', False):
+                console.print_exception()
+            return False
+    
     def _validate_config(self) -> bool:
         """설정 유효성 검증"""
         required_sections = ['ai', 'video_production', 'quality_checklist']
@@ -308,20 +372,23 @@ class ShortsAutomationPipeline:
             return False
 
 @click.command()
-@click.option('--mode', 
-              type=click.Choice(['test', 'generate', 'video', 'full']),
+@click.option('--mode',
+              type=click.Choice(['test', 'generate', 'video', 'full', 'ai-visual']),
               default='test',
               help='실행 모드 선택')
 @click.option('--format', 'content_format',
               type=click.Choice(['format_a', 'format_b', 'format_c']),
               help='콘텐츠 포맷 지정 (A: 실적공개, B: 교육, C: 실패분석)')
+@click.option('--topic',
+              type=str,
+              help='AI 비주얼 모드에서 사용할 주제')
 @click.option('--dry-run',
               is_flag=True,
               help='실제 업로드하지 않음 (테스트용)')
 @click.option('--debug',
               is_flag=True,
               help='디버그 모드 활성화')
-def main(mode: str, content_format: Optional[str], dry_run: bool, debug: bool):
+def main(mode: str, content_format: Optional[str], topic: Optional[str], dry_run: bool, debug: bool):
     """유튜브 쇼츠 자동화 메인 프로그램"""
     
     try:
@@ -362,6 +429,9 @@ def main(mode: str, content_format: Optional[str], dry_run: bool, debug: bool):
                 success = False
         elif mode == 'full':
             success = pipeline.run_full_mode(content_format, dry_run)
+        elif mode == 'ai-visual':
+            # 주제 기반 AI 비주얼 영상 생성 (이미지+효과 자동)
+            success = pipeline.run_ai_visual_mode(topic, content_format, dry_run)
         
         # 결과 처리
         if success:
