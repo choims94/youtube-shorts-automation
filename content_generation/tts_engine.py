@@ -90,7 +90,7 @@ class TTSEngine:
             if self.provider == 'edge':
                 result_path = await self._generate_with_edge(text, output_path, voice_settings)
             elif self.provider == 'elevenlabs' and ELEVENLABS_AVAILABLE:
-                result_path = await self._generate_with_elevenlabs(text, output_path, voice_settings)
+                result_path = self._generate_with_elevenlabs(text, output_path, voice_settings)
             else:
                 raise ValueError(f"지원하지 않는 TTS 프로바이더: {self.provider}")
             
@@ -144,10 +144,10 @@ class TTSEngine:
             self.logger.error(f"Edge-TTS 생성 실패: {e}")
             return None
     
-    async def _generate_with_elevenlabs(self, 
-                                       text: str,
-                                       output_path: str,
-                                       voice_settings: Dict[str, Any] = None) -> Optional[str]:
+    def _generate_with_elevenlabs(self,
+                                  text: str,
+                                  output_path: str,
+                                  voice_settings: Dict[str, Any] = None) -> Optional[str]:
         """ElevenLabs로 음성 생성"""
         if not ELEVENLABS_AVAILABLE:
             raise ValueError("ElevenLabs가 설치되지 않았습니다.")

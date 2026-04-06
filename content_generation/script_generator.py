@@ -10,7 +10,6 @@ Created: 2026-04-06
 
 import os
 import logging
-import asyncio
 from typing import Dict, List, Optional, Any
 from datetime import datetime
 from dataclasses import dataclass
@@ -68,39 +67,36 @@ class ScriptGenerator:
             'total_cost': 0.0
         }
     
-    async def generate_script(self, 
-                            trading_data: Dict[str, Any],
-                            content_format: str) -> ScriptData:
+    def generate_script(self,
+                        trading_data: Dict[str, Any],
+                        content_format: str) -> ScriptData:
         """
         메인 스크립트 생성 메서드
-        
+
         Args:
             trading_data: 자동매매봇 거래 데이터
             content_format: 콘텐츠 포맷 (format_a/b/c)
-            
+
         Returns:
             완성된 스크립트 데이터
         """
         self.logger.info(f"{content_format} 포맷으로 스크립트 생성 시작")
-        
+
         try:
             # 1. 대본 생성
-            script_response = await self.claude.generate_script(
+            script_response = self.claude.generate_script(
                 trading_data=trading_data,
                 content_format=content_format,
                 system_prompt=self.system_prompts.get('script', '')
             )
-            
+
             script = script_response.content
-            
-            # 2. 제목 생성 (병렬)
-            titles_task = self.claude.generate_titles(script)
-            
-            # 3. 안전성 검토 (병렬)
-            safety_task = self.claude.safety_check(script)
-            
-            # 병렬 작업 완료 대기
-            titles, safety_check = await asyncio.gather(titles_task, safety_task)
+
+            # 2. 제목 생성
+            titles = self.claude.generate_titles(script)
+
+            # 3. 안전성 검토
+            safety_check = self.claude.safety_check(script)
             
             # 4. 메타데이터 생성
             metadata = self._generate_metadata(script, trading_data, script_response)
@@ -130,12 +126,6 @@ class ScriptGenerator:
         except Exception as e:
             self.logger.error(f"스크립트 생성 실패: {e}")
             raise
-    
-    def generate_script_sync(self, 
-                           trading_data: Dict[str, Any],
-                           content_format: str) -> ScriptData:
-        """동기 버전의 스크립트 생성"""
-        return asyncio.run(self.generate_script(trading_data, content_format))
     
     def _load_system_prompts(self) -> Dict[str, str]:
         """시스템 프롬프트 로드"""
@@ -353,59 +343,45 @@ def save_script_to_file(script_data: ScriptData, file_path: str) -> bool:
 
 if __name__ == "__main__":
     # 테스트 실행
-    import asyncio
     from .claude_client import ClaudeClient
-    
-    async def test():
-        # 설정 로드 (실제로는 config.yaml에서)
-        config = {
-            'content_formats': {
-                'format_a': {'name': '실적공개형'},
-                'format_b': {'name': '교육형'}, 
-                'format_c': {'name': '실패분석형'}
-            }
+
+    config = {
+        'content_formats': {
+            'format_a': {'name': '실적공개형'},
+            'format_b': {'name': '교육형'},
+            'format_c': {'name': '실패분석형'}
         }
-        
-        # 클라이언트 및 생성기 초기화
-        claude_client = ClaudeClient()
-        generator = ScriptGenerator(claude_client, config)
-        
-        # 더미 데이터
-        dummy_trading_data = {
-            'daily_stats': {
-                'total_trades': 5,
-                'winning_trades': 3,
-                'total_profit_pct': 2.3,
-                'win_rate': 0.6
-            },
-            'trades': [
-                {'pair': 'BTCUSDT', 'profit_pct': 1.5, 'strategy': 'RSI Divergence'}
-            ],
-            'interesting_stories': [
-                {'type': 'best_profit', 'story_hook': '오늘 BTC에서 1.5% 수익!'}
-            ]
-        }
-        
-        # 포맷 추천 테스트
-        recommended_format = generator.get_recommended_format(dummy_trading_data)
-        print(f"🎯 추천 포맷: {recommended_format}")
-        
-        # 스크립트 생성 테스트
-        script_data = await generator.generate_script(
-            trading_data=dummy_trading_data,
-            content_format=recommended_format
-        )
-        
-        print(f"✅ 스크립트 생성 성공!")
-        print(f"📝 대본 길이: {script_data.word_count}자")
-        print(f"⏱️ 예상 시간: {script_data.estimated_duration}초")
-        print(f"🎬 제목 수: {len(script_data.titles)}개")
-        print(f"🛡️ 안전성: {'통과' if script_data.safety_check['safe'] else '실패'}")
-        print(f"📊 통계: {generator.get_generation_stats()}")
-        
-        # 대본 미리보기
-        print(f"\n📄 대본 미리보기:\n{script_data.script[:200]}...")
-        print(f"\n🏷️ 제목들:\n" + "\n".join(f"- {title}" for title in script_data.titles))
-    
-    # 실행
-    asyncio.run(test())
+    }
+
+    claude_client = ClaudeClient()
+    generator = ScriptGenerator(claude_client, config)
+
+    dummy_trading_data = {
+        'daily_stats': {
+            'total_trades': 5,
+            'winning_trades': 3,
+            'total_profit_pct': 2.3,
+            'win_rate': 0.6
+        },
+        'trades': [
+            {'pair': 'BTCUSDT', 'profit_pct': 1.5, 'strategy': 'RSI Divergence'}
+        ],
+        'interesting_stories': [
+            {'type': 'best_profit', 'story_hook': '오늘 BTC에서 1.5% 수익!'}
+        ]
+    }
+
+    recommended_format = generator.get_recommended_format(dummy_trading_data)
+    print(f"추천 포맷: {recommended_format}")
+
+    script_data = generator.generate_script(
+        trading_data=dummy_trading_data,
+        content_format=recommended_format
+    )
+
+    print(f"스크립트 생성 성공!")
+    print(f"대본 길이: {script_data.word_count}자")
+    print(f"예상 시간: {script_data.estimated_duration}초")
+    print(f"제목 수: {len(script_data.titles)}개")
+    print(f"안전성: {'통과' if script_data.safety_check['safe'] else '실패'}")
+    print(f"통계: {generator.get_generation_stats()}")

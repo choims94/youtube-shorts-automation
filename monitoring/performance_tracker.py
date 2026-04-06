@@ -11,13 +11,15 @@ Created: 2026-04-06
 import os
 import logging
 from typing import Dict, List, Optional, Any
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import time
 
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+
+from utils.retry import retry_with_backoff
 
 
 class PerformanceTracker:
@@ -84,7 +86,7 @@ class PerformanceTracker:
                 'title': video_info.get('title', ''),
                 'published_at': video_info.get('publishedAt', ''),
                 'format_type': metadata.get('format_type', 'unknown') if metadata else 'unknown',
-                'tracking_started': datetime.now().isoformat(),
+                'tracking_started': datetime.now(timezone.utc).isoformat(),
                 'performance_history': []
             }
             
@@ -163,7 +165,7 @@ class PerformanceTracker:
         Returns:
             성과 리포트
         """
-        end_date = datetime.now()
+        end_date = datetime.now(timezone.utc)
         start_date = end_date - timedelta(days=days)
         
         # 기간 내 영상 필터링
@@ -189,20 +191,25 @@ class PerformanceTracker:
             'top_performers': self._get_top_performers(filtered_videos, limit=5),
             'format_comparison': self._compare_format_performance(filtered_videos),
             'recommendations': self._generate_recommendations(filtered_videos),
-            'generated_at': datetime.now().isoformat()
+            'generated_at': datetime.now(timezone.utc).isoformat()
         }
         
         return report
     
     def _get_video_info(self, video_id: str) -> Optional[Dict[str, Any]]:
-        """YouTube API를 사용하여 영상 기본 정보 조회"""
+        """YouTube API를 사용하여 영상 기본 정보 조회 (지수 백오프 재시도 포함)"""
         try:
             request = self.youtube.videos().list(
                 part="snippet,statistics",
                 id=video_id
             )
-            
-            response = request.execute()
+
+            response = retry_with_backoff(
+                request.execute,
+                max_retries=3,
+                base_delay=1.0,
+                retryable_exceptions=(HttpError,),
+            )
             
             if response['items']:
                 item = response['items'][0]
@@ -231,7 +238,7 @@ class PerformanceTracker:
             
             # 성과 데이터 구성
             performance_data = {
-                'timestamp': datetime.now().isoformat(),
+                'timestamp': datetime.now(timezone.utc).isoformat(),
                 'views': current_stats['viewCount'],
                 'likes': current_stats['likeCount'],
                 'comments': current_stats['commentCount'],
@@ -247,7 +254,7 @@ class PerformanceTracker:
             
             # 최신 데이터 업데이트
             video_data['latest_stats'] = current_stats
-            video_data['last_updated'] = datetime.now().isoformat()
+            video_data['last_updated'] = datetime.now(timezone.utc).isoformat()
             
             return True
             
@@ -282,7 +289,7 @@ class PerformanceTracker:
             hours_threshold = alert_config['low_performance'].get('threshold_hours', 24)
             
             published_time = datetime.fromisoformat(video_data['published_at'].replace('Z', '+00:00'))
-            hours_since_publish = (datetime.now() - published_time).total_seconds() / 3600
+            hours_since_publish = (datetime.now(timezone.utc) - published_time).total_seconds() / 3600
             
             if hours_since_publish >= hours_threshold and views < threshold:
                 alerts.append({
@@ -336,7 +343,7 @@ class PerformanceTracker:
             'total_views': total_views,
             'avg_views_per_video': total_views / total_videos if total_videos > 0 else 0,
             'format_performance': format_stats,
-            'last_updated': datetime.now().isoformat()
+            'last_updated': datetime.now(timezone.utc).isoformat()
         }
     
     def _calculate_summary_stats(self, filtered_videos: Dict[str, Any]) -> Dict[str, Any]:

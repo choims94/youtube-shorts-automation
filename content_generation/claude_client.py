@@ -10,11 +10,12 @@ Created: 2026-04-06
 
 import os
 import logging
-import asyncio
 from typing import Dict, List, Optional, Any
 import json
-from anthropic import Anthropic
+from anthropic import Anthropic, APIConnectionError, APITimeoutError, RateLimitError
 from dataclasses import dataclass
+
+from utils.retry import retry_with_backoff
 
 
 @dataclass
@@ -39,44 +40,45 @@ class GenerationResponse:
 
 class ClaudeClient:
     """Claude API 클라이언트"""
-    
-    def __init__(self):
+
+    def __init__(self, config: Dict[str, Any] = None):
         self.logger = logging.getLogger(self.__class__.__name__)
-        
+
         # API 키 설정
         api_key = os.getenv('ANTHROPIC_API_KEY')
         if not api_key:
             raise ValueError("ANTHROPIC_API_KEY 환경변수가 설정되지 않았습니다.")
-        
+
         self.client = Anthropic(api_key=api_key)
-        
-        # 모델 설정
-        self.models = {
-            'sonnet': 'claude-3-5-sonnet-20241022',
-            'haiku': 'claude-3-haiku-20240307'
-        }
-        
-        # 비용 설정 (per 1M tokens)
-        self.costs = {
+
+        # config에서 모델/비용 설정 로드
+        claude_config = (config or {}).get('ai', {}).get('claude', {})
+
+        self.models: Dict[str, str] = claude_config.get('models', {
+            'sonnet': 'claude-sonnet-4-20250514',
+            'haiku': 'claude-haiku-4-5-20251001',
+        })
+
+        self.costs: Dict[str, Dict[str, float]] = claude_config.get('costs', {
             'sonnet': {'input': 3.00, 'output': 15.00},
-            'haiku': {'input': 0.25, 'output': 1.25}
-        }
-        
+            'haiku': {'input': 0.80, 'output': 4.00},
+        })
+
         # 요청 통계
-        self.stats = {
+        self.stats: Dict[str, Any] = {
             'total_requests': 0,
             'total_cost': 0.0,
             'sonnet_requests': 0,
-            'haiku_requests': 0
+            'haiku_requests': 0,
         }
     
-    async def generate(self, request: GenerationRequest) -> GenerationResponse:
+    def generate(self, request: GenerationRequest) -> GenerationResponse:
         """
-        비동기 텍스트 생성
-        
+        텍스트 생성
+
         Args:
             request: 생성 요청 데이터
-            
+
         Returns:
             생성 응답 데이터
         """
@@ -86,17 +88,25 @@ class ClaudeClient:
             # 모델 선택
             model = self.models[request.model_type]
             
-            # API 호출
+            # API 호출 (지수 백오프 재시도 포함)
             messages = [
                 {"role": "user", "content": request.prompt}
             ]
-            
-            response = self.client.messages.create(
-                model=model,
-                max_tokens=request.max_tokens,
-                temperature=request.temperature,
-                system=request.system_prompt,
-                messages=messages
+
+            def _call_api():
+                return self.client.messages.create(
+                    model=model,
+                    max_tokens=request.max_tokens,
+                    temperature=request.temperature,
+                    system=request.system_prompt,
+                    messages=messages
+                )
+
+            response = retry_with_backoff(
+                _call_api,
+                max_retries=3,
+                base_delay=2.0,
+                retryable_exceptions=(APIConnectionError, APITimeoutError, RateLimitError),
             )
             
             # 응답 처리
@@ -132,11 +142,7 @@ class ClaudeClient:
             self.logger.error(f"텍스트 생성 실패: {e}")
             raise
     
-    def generate_sync(self, request: GenerationRequest) -> GenerationResponse:
-        """동기 버전의 텍스트 생성"""
-        return asyncio.run(self.generate(request))
-    
-    async def generate_script(self, 
+    def generate_script(self,
                             trading_data: Dict[str, Any],
                             content_format: str,
                             system_prompt: str) -> GenerationResponse:
@@ -181,9 +187,9 @@ class ClaudeClient:
             model_type="sonnet"  # 창작적 작업이므로 Sonnet 사용
         )
         
-        return await self.generate(request)
-    
-    async def generate_titles(self, script: str) -> List[str]:
+        return self.generate(request)
+
+    def generate_titles(self, script: str) -> List[str]:
         """
         영상 제목 생성 (Haiku 사용 - 비용 절약)
         
@@ -221,8 +227,8 @@ class ClaudeClient:
             model_type="haiku"  # 간단한 작업이므로 Haiku 사용
         )
         
-        response = await self.generate(request)
-        
+        response = self.generate(request)
+
         # 제목 파싱
         titles = []
         lines = response.content.strip().split('\n')
@@ -234,7 +240,7 @@ class ClaudeClient:
         
         return titles[:5]  # 최대 5개
     
-    async def safety_check(self, content: str) -> Dict[str, Any]:
+    def safety_check(self, content: str) -> Dict[str, Any]:
         """
         법적 안전성 검토 (Haiku 사용)
         
@@ -274,8 +280,8 @@ JSON 형태로 답변해주세요:
             model_type="haiku"
         )
         
-        response = await self.generate(request)
-        
+        response = self.generate(request)
+
         try:
             # JSON 파싱 시도
             result = json.loads(response.content.strip())
@@ -416,7 +422,7 @@ JSON 형태로 답변해주세요:
                 model_type="haiku"  # 저렴한 모델로 테스트
             )
             
-            response = self.generate_sync(request)
+            response = self.generate(request)
             
             if response.content and len(response.content) > 0:
                 self.logger.info("Claude API 연결 테스트 성공")
@@ -436,38 +442,31 @@ JSON 형태로 답변해주세요:
 
 if __name__ == "__main__":
     # 테스트 실행
-    import asyncio
-    
-    async def test():
-        client = ClaudeClient()
-        
-        # 연결 테스트
-        if client.test_connection():
-            print("✅ 연결 테스트 성공")
-        
-        # 더미 데이터로 대본 생성 테스트
-        dummy_data = {
-            'daily_stats': {
-                'total_trades': 3,
-                'winning_trades': 2,
-                'total_profit': 45.5,
-                'total_profit_pct': 2.1
-            },
-            'trades': [
-                {'pair': 'BTCUSDT', 'profit_pct': 1.5, 'strategy': 'RSI'}
-            ]
-        }
-        
-        response = await client.generate_script(
-            trading_data=dummy_data,
-            content_format='format_b',
-            system_prompt="교육용 콘텐츠를 만드는 개발자입니다."
-        )
-        
-        print(f"✅ 대본 생성 성공 (${response.cost_estimate:.4f})")
-        print(f"📝 대본: {response.content[:200]}...")
-        
-        # 통계 출력
-        print(f"📊 사용 통계: {client.get_stats()}")
-    
-    asyncio.run(test())
+    client = ClaudeClient()
+
+    # 연결 테스트
+    if client.test_connection():
+        print("연결 테스트 성공")
+
+    # 더미 데이터로 대본 생성 테스트
+    dummy_data = {
+        'daily_stats': {
+            'total_trades': 3,
+            'winning_trades': 2,
+            'total_profit': 45.5,
+            'total_profit_pct': 2.1
+        },
+        'trades': [
+            {'pair': 'BTCUSDT', 'profit_pct': 1.5, 'strategy': 'RSI'}
+        ]
+    }
+
+    response = client.generate_script(
+        trading_data=dummy_data,
+        content_format='format_b',
+        system_prompt="교육용 콘텐츠를 만드는 개발자입니다."
+    )
+
+    print(f"대본 생성 성공 (${response.cost_estimate:.4f})")
+    print(f"대본: {response.content[:200]}...")
+    print(f"사용 통계: {client.get_stats()}")

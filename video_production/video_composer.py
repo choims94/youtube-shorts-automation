@@ -20,6 +20,8 @@ import matplotlib.pyplot as plt
 import matplotlib.font_manager as fm
 import numpy as np
 
+from content_generation.tts_engine import TTSEngine
+
 
 class VideoComposer:
     """영상 합성기"""
@@ -46,6 +48,9 @@ class VideoComposer:
         # 임시 디렉토리
         self.temp_dir = Path(os.getenv('TEMP_DIR', './temp'))
         self.temp_dir.mkdir(exist_ok=True)
+
+        # TTS 엔진 초기화
+        self.tts_engine = TTSEngine(config)
     
     def create_video(self, script_data: Dict[str, Any]) -> str:
         """
@@ -114,31 +119,45 @@ class VideoComposer:
             raise
     
     def _generate_audio(self, script_data: Dict[str, Any]) -> str:
-        """TTS를 사용하여 음성 생성"""
+        """TTSEngine을 사용하여 음성 생성"""
         script = script_data.get('script', '')
-        
-        # TTS 구현은 별도 모듈에서
-        # 현재는 더미 파일 경로 반환
+
+        if not script:
+            raise ValueError("스크립트 텍스트가 비어있습니다")
+
         audio_filename = f"audio_{datetime.now().strftime('%Y%m%d_%H%M%S')}.wav"
-        audio_path = self.temp_dir / audio_filename
-        
-        # TODO: 실제 TTS 구현
-        self.logger.info("TTS 음성 생성 (구현 예정)")
-        
-        # 더미 오디오 파일 생성 (실제로는 TTS 결과)
-        return str(audio_path)
+        audio_path = str(self.temp_dir / audio_filename)
+
+        self.logger.info(f"TTS 음성 생성 시작 (텍스트 길이: {len(script)}자)")
+
+        result_path = self.tts_engine.generate_speech_sync(
+            text=script,
+            output_path=audio_path
+        )
+
+        if not result_path or not os.path.exists(result_path):
+            raise RuntimeError("TTS 음성 생성 실패: 오디오 파일이 생성되지 않았습니다")
+
+        self.logger.info(f"TTS 음성 생성 완료: {result_path}")
+        return result_path
     
+    def _hex_to_rgb(self, hex_color: str) -> tuple[int, int, int]:
+        """hex 색상 코드를 RGB 튜플로 변환"""
+        hex_color = hex_color.lstrip('#')
+        return tuple(int(hex_color[i:i+2], 16) for i in (0, 2, 4))
+
     def _create_background(self) -> VideoClip:
         """배경 영상 생성"""
-        bg_color = self.template_config.get('background_color', '#1a1a2e')
-        
+        bg_color_hex = self.template_config.get('background_color', '#1a1a2e')
+        bg_color_rgb = self._hex_to_rgb(bg_color_hex)
+
         # 단색 배경 생성
         background = ColorClip(
-            size=self.resolution, 
-            color=bg_color,
+            size=self.resolution,
+            color=bg_color_rgb,
             duration=1  # 임시, 나중에 조정
         )
-        
+
         return background
     
     def _create_chart_overlays(self, script_data: Dict[str, Any]) -> List[VideoClip]:

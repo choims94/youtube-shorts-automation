@@ -116,7 +116,7 @@ class ShortsAutomationPipeline:
         
         # 각 모듈 초기화
         self.trading_api = TradingBotAPI()
-        self.claude_client = ClaudeClient()
+        self.claude_client = ClaudeClient(config)
         self.script_generator = ScriptGenerator(self.claude_client, config)
         self.video_composer = VideoComposer(config)
         self.quality_checker = HumanReviewChecklist(config)

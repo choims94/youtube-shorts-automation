@@ -11,10 +11,12 @@ Created: 2026-04-06
 import os
 import logging
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Any
 import json
 from dataclasses import dataclass, asdict
+
+from utils.retry import retry_with_backoff
 
 
 @dataclass
@@ -89,46 +91,49 @@ class TradingBotAPI:
         self.logger.info(f"최근 {days}일 거래 데이터 수집 중...")
         
         if self.use_mock_data:
+            self.logger.info("Mock 모드 활성화 - Mock 데이터 반환")
             return self._get_mock_trading_data(days)
-        
-        try:
-            # 실제 API 호출
-            trades = self._fetch_recent_trades(days)
-            daily_stats = self._calculate_daily_stats(trades)
-            interesting_stories = self._find_interesting_stories(trades)
-            
-            return {
-                'trades': [trade.to_dict() for trade in trades],
-                'daily_stats': daily_stats.to_dict(),
-                'interesting_stories': interesting_stories,
-                'data_source': 'real_api',
-                'collected_at': datetime.now().isoformat()
-            }
-            
-        except Exception as e:
-            self.logger.error(f"실제 API 데이터 수집 실패: {e}")
-            self.logger.warning("Mock 데이터로 대체합니다.")
-            return self._get_mock_trading_data(days)
+
+        # 실제 API 호출 (실패 시 예외를 호출자에게 전파)
+        trades = self._fetch_recent_trades(days)
+        daily_stats = self._calculate_daily_stats(trades)
+        interesting_stories = self._find_interesting_stories(trades)
+
+        return {
+            'trades': [trade.to_dict() for trade in trades],
+            'daily_stats': daily_stats.to_dict(),
+            'interesting_stories': interesting_stories,
+            'data_source': 'real_api',
+            'collected_at': datetime.now(timezone.utc).isoformat()
+        }
     
     def _fetch_recent_trades(self, days: int) -> List[TradeData]:
-        """실제 거래 데이터 조회"""
-        end_date = datetime.now()
+        """실제 거래 데이터 조회 (지수 백오프 재시도 포함)"""
+        end_date = datetime.now(timezone.utc)
         start_date = end_date - timedelta(days=days)
-        
+
         params = {
             'start_date': start_date.isoformat(),
             'end_date': end_date.isoformat(),
             'limit': 100
         }
-        
-        response = requests.get(
-            f"{self.base_url}/trades",
-            headers=self.headers,
-            params=params,
-            timeout=30
+
+        def _call_api() -> requests.Response:
+            resp = requests.get(
+                f"{self.base_url}/trades",
+                headers=self.headers,
+                params=params,
+                timeout=30
+            )
+            resp.raise_for_status()
+            return resp
+
+        response = retry_with_backoff(
+            _call_api,
+            max_retries=3,
+            base_delay=1.0,
+            retryable_exceptions=(requests.ConnectionError, requests.Timeout),
         )
-        
-        response.raise_for_status()
         trades_data = response.json()
         
         trades = []
@@ -170,7 +175,7 @@ class TradingBotAPI:
         strategies_used = list(set(t.strategy for t in today_trades))
         
         return DailyStats(
-            date=datetime.combine(latest_date, datetime.min.time()),
+            date=datetime.combine(latest_date, datetime.min.time(), tzinfo=timezone.utc),
             total_trades=len(today_trades),
             winning_trades=len(winning_trades),
             losing_trades=len(losing_trades),
@@ -256,7 +261,7 @@ class TradingBotAPI:
     def _empty_daily_stats(self) -> DailyStats:
         """빈 일일 통계 반환"""
         return DailyStats(
-            date=datetime.now(),
+            date=datetime.now(timezone.utc),
             total_trades=0,
             winning_trades=0,
             losing_trades=0,
@@ -275,7 +280,7 @@ class TradingBotAPI:
         # 더미 거래 데이터 생성
         mock_trades = [
             TradeData(
-                timestamp=datetime.now() - timedelta(hours=2),
+                timestamp=datetime.now(timezone.utc) - timedelta(hours=2),
                 pair="BTCUSDT",
                 side="buy",
                 entry_price=43500.0,
@@ -287,7 +292,7 @@ class TradingBotAPI:
                 duration_minutes=45
             ),
             TradeData(
-                timestamp=datetime.now() - timedelta(hours=4),
+                timestamp=datetime.now(timezone.utc) - timedelta(hours=4),
                 pair="ETHUSDT", 
                 side="sell",
                 entry_price=2650.0,
@@ -299,7 +304,7 @@ class TradingBotAPI:
                 duration_minutes=30
             ),
             TradeData(
-                timestamp=datetime.now() - timedelta(hours=6),
+                timestamp=datetime.now(timezone.utc) - timedelta(hours=6),
                 pair="ADAUSDT",
                 side="buy", 
                 entry_price=0.485,
@@ -313,7 +318,7 @@ class TradingBotAPI:
         ]
         
         daily_stats = DailyStats(
-            date=datetime.now(),
+            date=datetime.now(timezone.utc),
             total_trades=3,
             winning_trades=2,
             losing_trades=1,
@@ -345,7 +350,7 @@ class TradingBotAPI:
             'daily_stats': daily_stats.to_dict(),
             'interesting_stories': interesting_stories,
             'data_source': 'mock',
-            'collected_at': datetime.now().isoformat()
+            'collected_at': datetime.now(timezone.utc).isoformat()
         }
     
     def test_connection(self) -> bool:

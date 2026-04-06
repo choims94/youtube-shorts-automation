@@ -54,5 +54,11 @@ config/secrets.yaml
 *.key
 *.pem
 
+# 인증 토큰 & 크레덴셜
+token.pickle
+client_secret*.json
+credentials.json
+oauth2_credentials.json
+
 # macOS
 .DS_Store
