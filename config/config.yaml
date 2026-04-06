@@ -1,0 +1,254 @@
+# 유튜브 쇼츠 자동화 - 메인 설정 파일
+# 환경변수가 우선순위를 가짐
+
+# ==============================================
+# 프로젝트 정보
+# ==============================================
+project:
+  name: "유튜브 쇼츠 자동화"
+  version: "1.0.0"
+  author: "최팀장"
+  created_date: "2026-04-06"
+
+# ==============================================
+# 운영 모드
+# ==============================================
+mode:
+  current_phase: "mvp"  # mvp, stable, growth
+  environment: "development"  # development, staging, production
+  debug: true
+  dry_run: false
+
+# ==============================================
+# A/B/C 콘텐츠 포맷 설정
+# ==============================================
+content_formats:
+  format_a:
+    name: "실적공개형"
+    description: "실제 수익률 공개 + 원인 분석"
+    target_audience: "일반 투자 관심자"
+    legal_risk: "medium"
+    expected_ctr: 0.08
+    
+  format_b:
+    name: "교육/기술공유형"
+    description: "알고리즘 설명 + 기술적 깊이"
+    target_audience: "개발자"
+    legal_risk: "low"
+    expected_ctr: 0.05
+    
+  format_c:
+    name: "실패분석형"
+    description: "버그/오류 분석 + 해결 과정"
+    target_audience: "개발자 + 일반"
+    legal_risk: "low"
+    expected_ctr: 0.06
+
+# 현재 활성 포맷
+active_format: "format_b"  # 초기에는 가장 안전한 교육형
+
+# ==============================================
+# 7항목 품질 체크리스트
+# ==============================================
+quality_checklist:
+  auto_checks:
+    video_length:
+      enabled: true
+      min_seconds: 30
+      max_seconds: 90
+      optimal_range: [45, 60]
+      
+    video_resolution:
+      enabled: true
+      required: "1080x1920"
+      aspect_ratio: "9:16"
+      
+    legal_disclaimer:
+      enabled: true
+      required_text: "투자 조언이 아닌 개발 경험 공유"
+      placement: ["overlay", "description"]
+      
+    prohibited_expressions:
+      enabled: true
+      forbidden_words:
+        - "무조건 수익"
+        - "100% 성공"
+        - "투자 추천"
+        - "매수/매도 시점"
+        - "따라하면 수익"
+      
+  human_checks:
+    audio_video_sync:
+      enabled: true
+      tolerance_ms: 200
+      
+    educational_value:
+      enabled: true
+      required_elements:
+        - "기술 설명"
+        - "개발 과정"
+        - "실험 결과"
+        
+    title_appropriateness:
+      enabled: true
+      clickbait_level: "moderate"
+      max_length: 100
+
+# ==============================================
+# AI 설정
+# ==============================================
+ai:
+  claude:
+    model_sonnet: "claude-3-5-sonnet-20241022"
+    model_haiku: "claude-3-haiku-20240307"
+    max_tokens: 4000
+    temperature: 0.7
+    
+  prompts:
+    script_generation:
+      system_prompt_file: "prompts/script_system.txt"
+      format_prompts:
+        format_a: "prompts/format_a_script.txt"
+        format_b: "prompts/format_b_script.txt"
+        format_c: "prompts/format_c_script.txt"
+        
+    title_generation:
+      system_prompt_file: "prompts/title_system.txt"
+      max_variants: 5
+      
+    safety_check:
+      system_prompt_file: "prompts/safety_system.txt"
+      strict_mode: true
+
+# ==============================================
+# TTS 설정
+# ==============================================
+tts:
+  provider: "edge"  # edge, elevenlabs
+  
+  edge:
+    voice: "ko-KR-SunHiNeural"
+    speed: "+0%"
+    pitch: "+0Hz"
+    volume: "+0%"
+    
+  elevenlabs:
+    voice_id: ""
+    model: "eleven_multilingual_v2"
+    stability: 0.5
+    similarity_boost: 0.75
+
+# ==============================================
+# 영상 제작 설정
+# ==============================================
+video_production:
+  resolution:
+    width: 1080
+    height: 1920
+    fps: 30
+    
+  templates:
+    default_template: "modern_clean"
+    background_color: "#1a1a2e"
+    text_color: "#ffffff"
+    accent_color: "#16213e"
+    
+  rendering:
+    codec: "libx264"
+    quality: "high"  # low, medium, high
+    preset: "medium"  # ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow
+    
+  overlays:
+    legal_disclaimer:
+      enabled: true
+      text: "투자 조언 아님"
+      position: "bottom_right"
+      duration: "full"  # start_3s, end_3s, full
+      
+    watermark:
+      enabled: true
+      text: "자동매매봇 개발일지"
+      position: "bottom_left"
+      opacity: 0.7
+
+# ==============================================
+# 업로드 설정
+# ==============================================
+upload:
+  youtube:
+    auto_upload: false  # MVP에서는 수동 승인 후 업로드
+    privacy: "public"   # public, unlisted, private
+    category_id: 27     # Education
+    
+    default_tags:
+      - "자동매매"
+      - "알고리즘트레이딩"
+      - "파이썬"
+      - "개발"
+      - "크립토"
+      - "바이낸스"
+      
+    schedule:
+      enabled: false
+      upload_time: "18:00"  # KST
+      timezone: "Asia/Seoul"
+
+# ==============================================
+# 모니터링 설정
+# ==============================================
+monitoring:
+  metrics:
+    track_views: true
+    track_watchtime: true
+    track_engagement: true
+    track_subscribers: true
+    
+  alerts:
+    low_performance:
+      enabled: true
+      threshold_views: 100
+      threshold_hours: 24
+      
+    high_cost:
+      enabled: true
+      daily_budget: 5.00  # USD
+      
+    api_errors:
+      enabled: true
+      max_failures: 3
+
+# ==============================================
+# 비용 관리
+# ==============================================
+budget:
+  monthly_limit:
+    mvp: 5.00      # USD
+    stable: 50.00
+    growth: 200.00
+    
+  cost_tracking:
+    claude_api: true
+    tts_api: true
+    youtube_api: false  # 무료
+    
+  warnings:
+    at_80_percent: true
+    at_90_percent: true
+    emergency_stop: true
+
+# ==============================================
+# 개발/테스트 설정
+# ==============================================
+development:
+  mock_data:
+    use_fake_trading_data: false
+    use_fake_market_data: false
+    
+  testing:
+    auto_run_tests: true
+    skip_slow_tests: false
+    
+  logging:
+    level: "INFO"
+    file_rotation: "1 day"
+    max_files: 30

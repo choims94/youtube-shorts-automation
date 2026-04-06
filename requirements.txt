@@ -1,0 +1,62 @@
+# 유튜브 쇼츠 자동화 - 의존성 패키지
+
+# AI/LLM
+anthropic==0.18.1           # Claude API
+openai==1.12.0              # OpenAI API (백업용)
+
+# 영상/음성 처리
+moviepy==1.0.3              # 영상 편집 메인 엔진
+opencv-python==4.9.0.80     # 영상 처리
+Pillow==10.2.0              # 이미지 처리
+pydub==0.25.1               # 음성 후처리
+edge-tts==6.1.10            # Microsoft Edge TTS (무료)
+
+# 데이터 처리
+pandas==2.2.1               # 데이터 분석
+numpy==1.26.4               # 수치 계산
+matplotlib==3.8.3           # 차트 생성
+seaborn==0.13.2             # 고급 시각화
+
+# 웹 API
+requests==2.31.0            # HTTP 요청
+aiohttp==3.9.3              # 비동기 HTTP
+google-api-python-client==2.119.0  # YouTube API
+google-auth==2.28.1         # Google 인증
+google-auth-oauthlib==1.2.0 # OAuth 2.0
+ccxt==4.2.67                # 바이낸스 API
+
+# 유틸리티
+python-dotenv==1.0.1        # 환경변수 관리
+pyyaml==6.0.1               # YAML 설정 파일
+click==8.1.7                # CLI 인터페이스
+rich==13.7.1                # 터미널 UI
+tqdm==4.66.2                # 진행률 표시
+schedule==1.2.1             # 작업 스케줄링
+
+# 텍스트 처리
+langdetect==1.0.9           # 언어 감지
+textblob==0.18.0.post0      # 텍스트 분석
+regex==2023.12.25           # 고급 정규식
+
+# 로깅/모니터링
+loguru==0.7.2               # 고급 로깅
+psutil==5.9.8               # 시스템 모니터링
+
+# 테스트
+pytest==8.1.1              # 테스트 프레임워크
+pytest-asyncio==0.23.5     # 비동기 테스트
+pytest-mock==3.12.0        # Mock 테스트
+
+# 개발 도구
+black==24.3.0               # 코드 포맷터
+flake8==7.0.0               # 코드 린터
+mypy==1.9.0                 # 타입 체크
+
+# 선택적 의존성 (나중에 추가)
+# elevenlabs==1.0.0         # ElevenLabs TTS (Phase 2+)
+# opencc==1.1.7             # 중국어 번체/간체 변환
+# whisper==1.1.10           # OpenAI Whisper (음성인식)
+
+# 주의: FFmpeg는 별도 설치 필요
+# macOS: brew install ffmpeg
+# Ubuntu: apt-get install ffmpeg
