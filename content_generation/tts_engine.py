@@ -13,7 +13,7 @@ import logging
 import asyncio
 from typing import Dict, List, Optional, Any
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 
 # Edge-TTS (무료)
@@ -29,6 +29,8 @@ except ImportError:
 # 오디오 처리
 import pydub
 from pydub import AudioSegment
+
+from utils.retry import retry_with_backoff
 
 
 class TTSEngine:
@@ -63,60 +65,55 @@ class TTSEngine:
             'total_duration': 0.0
         }
     
-    async def generate_speech(self, 
-                            text: str,
-                            output_path: str = None,
-                            voice_settings: Dict[str, Any] = None) -> Optional[str]:
+    def generate_speech(self,
+                        text: str,
+                        output_path: str = None,
+                        voice_settings: Dict[str, Any] = None) -> Optional[str]:
         """
         텍스트를 음성으로 변환
-        
+
         Args:
             text: 변환할 텍스트
             output_path: 출력 파일 경로 (없으면 자동 생성)
             voice_settings: 음성 설정 오버라이드
-            
+
         Returns:
             생성된 오디오 파일 경로
         """
         self.logger.info(f"{self.provider} TTS로 음성 생성 중... (텍스트 길이: {len(text)}자)")
-        
+
         try:
             # 출력 경로 설정
             if not output_path:
-                timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+                timestamp = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')
                 output_path = self.audio_dir / f"speech_{timestamp}.wav"
-            
+
             # 프로바이더별 처리
             if self.provider == 'edge':
-                result_path = await self._generate_with_edge(text, output_path, voice_settings)
+                result_path = asyncio.run(
+                    self._generate_with_edge(text, output_path, voice_settings)
+                )
             elif self.provider == 'elevenlabs' and ELEVENLABS_AVAILABLE:
                 result_path = self._generate_with_elevenlabs(text, output_path, voice_settings)
             else:
                 raise ValueError(f"지원하지 않는 TTS 프로바이더: {self.provider}")
-            
+
             if result_path:
                 # 후처리 적용
                 processed_path = self._post_process_audio(result_path)
-                
+
                 # 통계 업데이트
                 self._update_stats()
-                
+
                 self.logger.info(f"음성 생성 완료: {processed_path}")
                 return processed_path
             else:
                 self.logger.error("음성 생성 실패")
                 return None
-                
+
         except Exception as e:
             self.logger.error(f"TTS 생성 실패: {e}")
             return None
-    
-    def generate_speech_sync(self, 
-                           text: str,
-                           output_path: str = None,
-                           voice_settings: Dict[str, Any] = None) -> Optional[str]:
-        """동기 버전의 음성 생성"""
-        return asyncio.run(self.generate_speech(text, output_path, voice_settings))
     
     async def _generate_with_edge(self, 
                                  text: str,
@@ -163,15 +160,23 @@ class TTSEngine:
             if not voice_id:
                 raise ValueError("ElevenLabs voice_id가 설정되지 않았습니다.")
             
-            # ElevenLabs API 호출
-            audio_data = elevenlabs.generate(
-                text=text,
-                voice=voice_id,
-                model=model,
-                voice_settings=elevenlabs.VoiceSettings(
-                    stability=stability,
-                    similarity_boost=similarity_boost
+            # ElevenLabs API 호출 (지수 백오프 재시도 포함)
+            def _call_elevenlabs() -> bytes:
+                return elevenlabs.generate(
+                    text=text,
+                    voice=voice_id,
+                    model=model,
+                    voice_settings=elevenlabs.VoiceSettings(
+                        stability=stability,
+                        similarity_boost=similarity_boost
+                    )
                 )
+
+            audio_data = retry_with_backoff(
+                _call_elevenlabs,
+                max_retries=3,
+                base_delay=2.0,
+                retryable_exceptions=(ConnectionError, TimeoutError),
             )
             
             # 파일로 저장
@@ -273,7 +278,7 @@ class TTSEngine:
     def test_tts(self, test_text: str = "안녕하세요. 자동매매봇 TTS 테스트입니다.") -> bool:
         """TTS 기능 테스트"""
         try:
-            result_path = self.generate_speech_sync(test_text)
+            result_path = self.generate_speech(test_text)
             
             if result_path and os.path.exists(result_path):
                 file_size = os.path.getsize(result_path)
@@ -303,7 +308,7 @@ class TTSEngine:
     def cleanup_temp_files(self, older_than_hours: int = 24):
         """임시 오디오 파일 정리"""
         try:
-            cutoff_time = datetime.now().timestamp() - (older_than_hours * 3600)
+            cutoff_time = datetime.now(timezone.utc).timestamp() - (older_than_hours * 3600)
             deleted_count = 0
             
             for audio_file in self.audio_dir.glob("*.wav"):
@@ -360,47 +365,40 @@ def validate_script_for_tts(script: str) -> Dict[str, Any]:
 
 if __name__ == "__main__":
     # 테스트 실행
-    import asyncio
-    
-    async def test():
-        # 기본 Edge-TTS 설정
-        config = {
-            'tts': {
-                'provider': 'edge',
-                'edge': {
-                    'voice': 'ko-KR-SunHiNeural',
-                    'speed': '+0%',
-                    'pitch': '+0Hz'
-                }
+    config = {
+        'tts': {
+            'provider': 'edge',
+            'edge': {
+                'voice': 'ko-KR-SunHiNeural',
+                'speed': '+0%',
+                'pitch': '+0Hz'
             }
         }
-        
-        engine = TTSEngine(config)
-        
-        print("🎤 TTS 엔진 테스트")
-        print("=" * 30)
-        
-        # 사용 가능한 음성 출력
-        voices = engine.get_available_voices()
-        print(f"Edge-TTS 음성 수: {len(voices['edge'])}개")
-        print(f"ElevenLabs 음성 수: {len(voices['elevenlabs'])}개")
-        
-        # 텍스트 검증 테스트
-        test_script = "안녕하세요! 오늘 자동매매봇의 RSI 전략에 대해 설명드리겠습니다."
-        validation = validate_script_for_tts(test_script)
-        print(f"\n스크립트 검증: {'✅ 통과' if validation['valid'] else '❌ 문제'}")
-        print(f"예상 길이: {validation['estimated_duration']:.1f}초")
-        
-        # TTS 테스트
-        success = engine.test_tts(test_script)
-        print(f"TTS 생성: {'✅ 성공' if success else '❌ 실패'}")
-        
-        # 통계 출력
-        stats = engine.get_generation_stats()
-        print(f"\n📊 생성 통계:")
-        print(f"  - 총 생성: {stats['total_generated']}개")
-        print(f"  - Edge-TTS: {stats['edge_count']}개")
-        print(f"  - 총 비용: ${stats['total_cost']:.4f}")
-    
-    # 실행
-    asyncio.run(test())
+    }
+
+    engine = TTSEngine(config)
+
+    print("TTS 엔진 테스트")
+    print("=" * 30)
+
+    # 사용 가능한 음성 출력
+    voices = engine.get_available_voices()
+    print(f"Edge-TTS 음성 수: {len(voices['edge'])}개")
+    print(f"ElevenLabs 음성 수: {len(voices['elevenlabs'])}개")
+
+    # 텍스트 검증 테스트
+    test_script = "안녕하세요! 오늘 자동매매봇의 RSI 전략에 대해 설명드리겠습니다."
+    validation = validate_script_for_tts(test_script)
+    print(f"\n스크립트 검증: {'통과' if validation['valid'] else '문제'}")
+    print(f"예상 길이: {validation['estimated_duration']:.1f}초")
+
+    # TTS 테스트
+    success = engine.test_tts(test_script)
+    print(f"TTS 생성: {'성공' if success else '실패'}")
+
+    # 통계 출력
+    stats = engine.get_generation_stats()
+    print(f"\n생성 통계:")
+    print(f"  - 총 생성: {stats['total_generated']}개")
+    print(f"  - Edge-TTS: {stats['edge_count']}개")
+    print(f"  - 총 비용: ${stats['total_cost']:.4f}")

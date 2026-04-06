@@ -22,6 +22,15 @@ from googleapiclient.errors import HttpError
 from utils.retry import retry_with_backoff
 
 
+def _parse_datetime_aware(dt_string: str) -> datetime:
+    """ISO 형식 문자열을 timezone-aware datetime으로 안전하게 파싱"""
+    dt_string = dt_string.replace('Z', '+00:00')
+    parsed = datetime.fromisoformat(dt_string)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
 class PerformanceTracker:
     """성과 추적기"""
     
@@ -171,8 +180,8 @@ class PerformanceTracker:
         # 기간 내 영상 필터링
         filtered_videos = {}
         for video_id, data in self.tracking_videos.items():
-            published_date = datetime.fromisoformat(data['published_at'].replace('Z', '+00:00'))
-            
+            published_date = _parse_datetime_aware(data['published_at'])
+
             if start_date <= published_date <= end_date:
                 if format_type is None or data.get('format_type') == format_type:
                     filtered_videos[video_id] = data
@@ -288,7 +297,7 @@ class PerformanceTracker:
             threshold = alert_config['low_performance'].get('threshold_views', 100)
             hours_threshold = alert_config['low_performance'].get('threshold_hours', 24)
             
-            published_time = datetime.fromisoformat(video_data['published_at'].replace('Z', '+00:00'))
+            published_time = _parse_datetime_aware(video_data['published_at'])
             hours_since_publish = (datetime.now(timezone.utc) - published_time).total_seconds() / 3600
             
             if hours_since_publish >= hours_threshold and views < threshold:

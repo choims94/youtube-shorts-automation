@@ -75,8 +75,18 @@ class TradingBotAPI:
             'Content-Type': 'application/json'
         }
         
-        # 테스트 모드에서 사용할 더미 데이터
-        self.use_mock_data = os.getenv('USE_MOCK_TRADING_DATA', 'false').lower() == 'true'
+        # Mock 데이터는 development/test 환경에서만 허용
+        environment = os.getenv('ENVIRONMENT', 'development').lower()
+        mock_requested = os.getenv('USE_MOCK_TRADING_DATA', 'false').lower() == 'true'
+
+        if mock_requested and environment == 'production':
+            self.logger.warning(
+                "프로덕션 환경에서 mock 데이터 사용이 요청되었으나 무시됩니다. "
+                "프로덕션에서는 실제 API만 사용합니다."
+            )
+            self.use_mock_data = False
+        else:
+            self.use_mock_data = mock_requested
     
     def get_latest_trading_data(self, days: int = 1) -> Dict[str, Any]:
         """
@@ -354,25 +364,30 @@ class TradingBotAPI:
         }
     
     def test_connection(self) -> bool:
-        """API 연결 테스트"""
+        """API 연결 테스트 (지수 백오프 재시도 포함)"""
         if self.use_mock_data:
             self.logger.info("Mock 모드 - 연결 테스트 생략")
             return True
-        
+
         try:
-            response = requests.get(
-                f"{self.base_url}/health",
-                headers=self.headers,
-                timeout=10
+            def _health_check() -> requests.Response:
+                resp = requests.get(
+                    f"{self.base_url}/health",
+                    headers=self.headers,
+                    timeout=10
+                )
+                resp.raise_for_status()
+                return resp
+
+            retry_with_backoff(
+                _health_check,
+                max_retries=3,
+                base_delay=1.0,
+                retryable_exceptions=(requests.ConnectionError, requests.Timeout),
             )
-            
-            if response.status_code == 200:
-                self.logger.info("자동매매봇 API 연결 성공")
-                return True
-            else:
-                self.logger.error(f"API 연결 실패: {response.status_code}")
-                return False
-                
+            self.logger.info("자동매매봇 API 연결 성공")
+            return True
+
         except Exception as e:
             self.logger.error(f"API 연결 테스트 실패: {e}")
             return False

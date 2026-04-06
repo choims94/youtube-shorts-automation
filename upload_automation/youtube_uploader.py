@@ -12,7 +12,7 @@ import os
 import logging
 from typing import Dict, List, Optional, Any
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 
 # Google API 라이브러리 (requirements.txt에 포함)
@@ -20,7 +20,9 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
-import pickle
+import pickle  # Google OAuth 토큰 캐싱에 필요 (google-auth-oauthlib 표준 패턴)
+
+from utils.retry import retry_with_backoff
 
 
 class YouTubeUploader:
@@ -226,32 +228,37 @@ class YouTubeUploader:
         return all_tags[:15]
     
     def _execute_upload(self, video_path: str, body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """실제 업로드 실행"""
+        """실제 업로드 실행 (지수 백오프 재시도 포함)"""
         try:
             from googleapiclient.http import MediaFileUpload
-            
+
             media = MediaFileUpload(video_path, chunksize=-1, resumable=True)
-            
+
             insert_request = self.youtube.videos().insert(
                 part=",".join(body.keys()),
                 body=body,
                 media_body=media
             )
-            
-            response = insert_request.execute()
-            
+
+            response = retry_with_backoff(
+                insert_request.execute,
+                max_retries=3,
+                base_delay=2.0,
+                retryable_exceptions=(HttpError,),
+            )
+
             video_id = response['id']
             video_url = f"https://www.youtube.com/watch?v={video_id}"
-            
+
             return {
                 'video_id': video_id,
                 'url': video_url,
                 'title': body['snippet']['title'],
-                'uploaded_at': datetime.now().isoformat()
+                'uploaded_at': datetime.now(timezone.utc).isoformat()
             }
-            
+
         except HttpError as e:
-            self.logger.error(f"YouTube API 오류: {e}")
+            self.logger.error(f"YouTube API 오류 (재시도 소진): {e}")
             return None
     
     def _request_manual_approval(self, video_path: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
@@ -270,7 +277,7 @@ class YouTubeUploader:
             'url': 'pending_approval',
             'title': metadata['title'],
             'status': 'manual_approval_required',
-            'uploaded_at': datetime.now().isoformat()
+            'uploaded_at': datetime.now(timezone.utc).isoformat()
         }
     
     def _update_upload_stats(self, success: bool):
@@ -283,19 +290,24 @@ class YouTubeUploader:
             self.upload_stats['failed_uploads'] += 1
     
     def test_connection(self) -> bool:
-        """YouTube API 연결 테스트"""
+        """YouTube API 연결 테스트 (지수 백오프 재시도 포함)"""
         try:
-            # 채널 정보 조회로 연결 테스트
             request = self.youtube.channels().list(part="snippet", mine=True)
-            response = request.execute()
-            
+
+            response = retry_with_backoff(
+                request.execute,
+                max_retries=3,
+                base_delay=1.0,
+                retryable_exceptions=(HttpError,),
+            )
+
             if response.get('items'):
                 self.logger.info("YouTube API 연결 테스트 성공")
                 return True
             else:
                 self.logger.error("YouTube 채널을 찾을 수 없습니다")
                 return False
-                
+
         except Exception as e:
             self.logger.error(f"YouTube API 연결 테스트 실패: {e}")
             return False

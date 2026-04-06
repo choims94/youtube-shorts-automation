@@ -11,7 +11,7 @@ Created: 2026-04-06
 import os
 import logging
 from typing import Dict, List, Optional, Any
-from datetime import datetime
+from datetime import datetime, timezone
 from dataclasses import dataclass
 import json
 import re
@@ -40,7 +40,7 @@ class ScriptData:
             'word_count': self.word_count,
             'safety_check': self.safety_check,
             'metadata': self.metadata,
-            'generated_at': datetime.now().isoformat()
+            'generated_at': datetime.now(timezone.utc).isoformat()
         }
 
 

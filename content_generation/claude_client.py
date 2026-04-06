@@ -51,18 +51,22 @@ class ClaudeClient:
 
         self.client = Anthropic(api_key=api_key)
 
-        # config에서 모델/비용 설정 로드
+        # config에서 모델/비용 설정 로드 (config.yaml이 유일한 소스)
         claude_config = (config or {}).get('ai', {}).get('claude', {})
 
-        self.models: Dict[str, str] = claude_config.get('models', {
-            'sonnet': 'claude-sonnet-4-20250514',
-            'haiku': 'claude-haiku-4-5-20251001',
-        })
+        if 'models' not in claude_config:
+            raise ValueError(
+                "config.yaml에 ai.claude.models 설정이 없습니다. "
+                "models.sonnet과 models.haiku를 설정해주세요."
+            )
+        if 'costs' not in claude_config:
+            raise ValueError(
+                "config.yaml에 ai.claude.costs 설정이 없습니다. "
+                "costs.sonnet과 costs.haiku를 설정해주세요."
+            )
 
-        self.costs: Dict[str, Dict[str, float]] = claude_config.get('costs', {
-            'sonnet': {'input': 3.00, 'output': 15.00},
-            'haiku': {'input': 0.80, 'output': 4.00},
-        })
+        self.models: Dict[str, str] = claude_config['models']
+        self.costs: Dict[str, Dict[str, float]] = claude_config['costs']
 
         # 요청 통계
         self.stats: Dict[str, Any] = {
@@ -441,8 +445,13 @@ JSON 형태로 답변해주세요:
 
 
 if __name__ == "__main__":
-    # 테스트 실행
-    client = ClaudeClient()
+    import yaml
+
+    # config.yaml 로드
+    with open('config/config.yaml', 'r', encoding='utf-8') as f:
+        config = yaml.safe_load(f)
+
+    client = ClaudeClient(config)
 
     # 연결 테스트
     if client.test_connection():
