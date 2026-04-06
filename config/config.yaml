@@ -166,6 +166,13 @@ video_production:
     codec: "libx264"
     quality: "high"  # low, medium, high
     preset: "medium"  # ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow
+  
+  ffmpeg:
+    video_codec: "libx264"
+    audio_codec: "aac"
+    video_bitrate: "8000k"  # 1080x1920 Vertical 기준 고품질
+    audio_bitrate: "192k"
+    preset: "medium"
     
   overlays:
     legal_disclaimer:

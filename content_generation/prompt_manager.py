@@ -48,8 +48,9 @@ class PromptManager:
                 template = template.format(**kwargs)
             except KeyError as e:
                 self.logger.warning(f"프롬프트 '{name}'에서 변수 치환 실패: {e}")
-                # 변수 치환 실패해도 원본 템플릿 반환
-                pass
+            except ValueError as e:
+                # 형식 문자열 파싱 오류 (예: unmatched '{')
+                self.logger.warning(f"프롬프트 '{name}' 형식 오류: {e}")
 
         return template
 

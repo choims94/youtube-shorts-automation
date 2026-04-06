@@ -19,9 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from datetime import datetime
 import json
-import cv2
-from moviepy.editor import VideoFileClip
 from rich.console import Console
+from utils.video_info_cache import get_cached_video, VideoInfoCache
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
@@ -141,14 +140,17 @@ class HumanReviewChecklist:
     def run_auto_checks(self, 
                        video_path: str,
                        script_data: Dict[str, Any]) -> List[CheckResult]:
-        """자동 검증 4개 항목 실행"""
+        """자동 검증 4개 항목 실행 (VideoInfoCache로 1회만 로드)"""
         checks = []
         
+        # 영상 메타데이터를 한 번만 로드
+        video_cache = get_cached_video(video_path)
+        
         # 1. 영상 길이 체크 (30-90초)
-        checks.append(self._check_video_length(video_path))
+        checks.append(self._check_video_length(video_cache))
         
         # 2. 해상도 체크 (1080x1920)
-        checks.append(self._check_video_resolution(video_path))
+        checks.append(self._check_video_resolution(video_cache))
         
         # 3. 면책 고지 포함 여부
         checks.append(self._check_legal_disclaimer(script_data))
@@ -185,11 +187,10 @@ class HumanReviewChecklist:
     # 자동 검증 메서드들 (4개)
     # ===========================================
     
-    def _check_video_length(self, video_path: str) -> CheckResult:
+    def _check_video_length(self, video_cache: 'VideoInfoCache') -> CheckResult:
         """영상 길이 검증 (30-90초)"""
         try:
-            with VideoFileClip(video_path) as video:
-                duration = video.duration
+            duration = video_cache.duration
             
             min_duration = self.checklist_config.get('auto_checks', {}).get('video_length', {}).get('min_seconds', 30)
             max_duration = self.checklist_config.get('auto_checks', {}).get('video_length', {}).get('max_seconds', 90)
@@ -217,11 +218,10 @@ class HumanReviewChecklist:
                 auto_fixable=False
             )
     
-    def _check_video_resolution(self, video_path: str) -> CheckResult:
+    def _check_video_resolution(self, video_cache: 'VideoInfoCache') -> CheckResult:
         """해상도 검증 (1080x1920, 9:16 비율)"""
         try:
-            with VideoFileClip(video_path) as video:
-                width, height = video.size
+            width, height = video_cache.resolution
             
             required_width = 1080
             required_height = 1920
@@ -428,12 +428,17 @@ class HumanReviewChecklist:
     # ===========================================
     
     def _display_video_info(self, video_path: str, script_data: Dict[str, Any]):
-        """영상 정보 표시"""
+        """영상 정보 표시 (캐시 활용)"""
         try:
-            with VideoFileClip(video_path) as video:
-                duration = video.duration
-                width, height = video.size
-                fps = video.fps
+            video_cache = get_cached_video(video_path)
+            meta = video_cache.metadata
+            if not meta.is_loaded or meta.load_error:
+                self.console.print(f"[red]영상 정보 로드 실패: {meta.load_error}[/red]")
+                return
+            
+            duration = meta.duration
+            width, height = meta.width, meta.height
+            fps = meta.fps
         except Exception as e:
             self.console.print(f"[red]영상 정보 로드 실패: {e}[/red]")
             return

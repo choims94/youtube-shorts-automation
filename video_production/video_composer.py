@@ -15,13 +15,28 @@ from pathlib import Path
 from datetime import datetime
 import json
 
-from moviepy.editor import *
-import matplotlib.pyplot as plt
-import matplotlib.font_manager as fm
 import numpy as np
 
+# MoviePy는 실제 영상 생성 시에만 필요 (lazy import)
+# 테스트 환경에서 moviepy가 없어도 모듈 import는 가능해야 함
+HAS_MOVIEPY = False
+try:
+    from moviepy.editor import (
+        VideoClip, AudioFileClip, CompositeVideoClip, ColorClip,
+        ImageClip, TextClip
+    )
+    HAS_MOVIEPY = True
+except ImportError:
+    # 테스트 환경: mock으로 대체 가능
+    VideoClip = None       # type: ignore
+    AudioFileClip = None   # type: ignore
+    CompositeVideoClip = None  # type: ignore
+    ColorClip = None       # type: ignore
+    ImageClip = None       # type: ignore
+    TextClip = None        # type: ignore
+
 from content_generation.tts_engine import TTSEngine
-from utils.korean_font_manager import setup_korean_font
+from utils.korean_font_manager import setup_korean_font, KoreanFontManager
 from utils.korean_tts_optimizer import optimize_tts_text
 
 
@@ -40,8 +55,20 @@ class VideoComposer:
         )
         self.fps = self.video_config.get('resolution', {}).get('fps', 30)
         
+        # FFmpeg 렌더링 설정 (고품질 + 빠른 인코딩)
+        self.ffmpeg_config = self.video_config.get('ffmpeg', {})
+        self.video_codec = self.ffmpeg_config.get('video_codec', 'libx264')
+        self.audio_codec = self.ffmpeg_config.get('audio_codec', 'aac')
+        self.video_bitrate = self.ffmpeg_config.get('video_bitrate', '8000k')  # 1080x1920 기준 충분
+        self.audio_bitrate = self.ffmpeg_config.get('audio_bitrate', '192k')
+        self.preset = self.ffmpeg_config.get('preset', 'medium')  # slow=작지만 느림, fast=크지만 빠름
+        
         # 템플릿 설정
         self.template_config = self.video_config.get('templates', {})
+        
+        # 한국어 폰트 매니저 초기화
+        self.font_manager = KoreanFontManager()
+        self.korean_font = self.font_manager.detected_font or 'Apple SD Gothic Neo'
         
         # 출력 디렉토리
         self.output_dir = Path(os.getenv('OUTPUT_DIR', './output'))
@@ -98,8 +125,11 @@ class VideoComposer:
             final_video.write_videofile(
                 str(output_path),
                 fps=self.fps,
-                codec='libx264',
-                audio_codec='aac',
+                codec=self.video_codec,
+                audio_codec=self.audio_codec,
+                bitrate=self.video_bitrate,
+                audio_bitrate=self.audio_bitrate,
+                preset=self.preset,
                 temp_audiofile=str(self.temp_dir / 'temp_audio.m4a'),
                 remove_temp=True,
                 verbose=False,
@@ -182,31 +212,37 @@ class VideoComposer:
         return clips
     
     def _create_text_overlays(self, script_data: Dict[str, Any]) -> List[VideoClip]:
-        """텍스트 오버레이 생성"""
+        """텍스트 오버레이 생성 (한국어 폰트 적용)"""
         clips = []
         
-        # 면책 고지 추가 (한국어 법적 용어)
+        # 면책 고지 추가 (한국어 법적 용어 + 한국어 폰트 적용)
         from utils.korean_title_optimizer import KoreanLegalTerms
         disclaimer_text = KoreanLegalTerms.get_disclaimer("investment_advice")
-        disclaimer_clip = TextClip(
-            disclaimer_text,
-            fontsize=24,
-            color='white',
-            font='Arial'
-        ).set_position(('right', 'bottom')).set_duration(3)
         
-        clips.append(disclaimer_clip)
+        # 한국어 폰트 파일 경로 찾기 (우선 폰트 관리자, 폴백 폰트 이름)
+        from utils.korean_font_manager import get_korean_font_path
+        font_path = get_korean_font_path() or self.korean_font
         
-        # 워터마크 추가
-        watermark_text = script_data.get('metadata', {}).get('channel_name', '자동매매봇 개발일지')
-        watermark_clip = TextClip(
-            watermark_text,
-            fontsize=20,
-            color='white',
-            font='Arial'
-        ).set_position(('left', 'bottom')).set_duration(5).set_opacity(0.7)
-        
-        clips.append(watermark_clip)
+        if HAS_MOVIEPY and TextClip is not None:
+            disclaimer_clip = TextClip(
+                disclaimer_text,
+                fontsize=24,
+                color='white',
+                font=font_path
+            ).set_position(('right', 'bottom')).set_duration(3)
+            
+            clips.append(disclaimer_clip)
+            
+            # 워터마크 추가
+            watermark_text = script_data.get('metadata', {}).get('channel_name', '자동매매봇 개발일지')
+            watermark_clip = TextClip(
+                watermark_text,
+                fontsize=20,
+                color='white',
+                font=font_path
+            ).set_position(('left', 'bottom')).set_duration(5).set_opacity(0.7)
+            
+            clips.append(watermark_clip)
         
         return clips
     

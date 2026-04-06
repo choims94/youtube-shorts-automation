@@ -17,11 +17,47 @@ from unittest.mock import Mock, patch
 # 프로젝트 루트를 Python 경로에 추가
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+# ============================================
+# 외부 의존성 체크 — 없으면 통합 테스트 전체 skip
+# ============================================
+DEPENDENCIES_AVAILABLE = True
+MISSING_DEPS = []
+
+# moviepy 체크
+try:
+    import moviepy
+except ImportError:
+    DEPENDENCIES_AVAILABLE = False
+    MISSING_DEPS.append('moviepy')
+
+# matplotlib 체크
+try:
+    import matplotlib
+except ImportError:
+    DEPENDENCIES_AVAILABLE = False
+    MISSING_DEPS.append('matplotlib')
+
+# cv2 체크
+try:
+    import cv2
+except ImportError:
+    DEPENDENCIES_AVAILABLE = False
+    MISSING_DEPS.append('opencv-python (cv2)')
+
+if not DEPENDENCIES_AVAILABLE:
+    pytest.skip(
+        f"통합 테스트 외부 의존성 부족: {', '.join(MISSING_DEPS)}\n"
+        f"pip install moviepy matplotlib opencv-python 후 재실행하세요.",
+        allow_module_level=True
+    )
+
+# 의존성OK — 실제 import
 from data_collection.trading_bot_api import TradingBotAPI
 from content_generation.claude_client import ClaudeClient
 from content_generation.script_generator import ScriptGenerator
 from quality_control.human_review_checklist import HumanReviewChecklist
 from video_production.video_composer import VideoComposer
+# YouTubeUploader는 Google API 없어도 import 가능 (선택적 import 적용됨)
 from upload_automation.youtube_uploader import YouTubeUploader
 from monitoring.performance_tracker import PerformanceTracker
 

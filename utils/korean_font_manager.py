@@ -130,3 +130,58 @@ def setup_korean_font() -> str:
     if _font_manager is None:
         _font_manager = KoreanFontManager()
     return _font_manager.setup_matplotlib_korean()
+
+def get_korean_font_path() -> Optional[str]:
+    """
+    시스템에서 사용 가능한 한국어 폰트 파일 경로 반환.
+    MoviePy TextClip 등에서 직접 파일 경로를 요구할 때 사용.
+    """
+    global _font_manager
+    if _font_manager is None:
+        _font_manager = KoreanFontManager()
+    
+    font_name = _font_manager.detected_font
+    if not font_name:
+        return None
+    
+    # macOS에서 폰트 파일 경로 찾기
+    import os
+    font_search_paths = [
+        f"/System/Library/Fonts/{font_name}.ttc",
+        f"/System/Library/Fonts/{font_name}.ttf",
+        f"/Library/Fonts/{font_name}.ttc",
+        f"/Library/Fonts/{font_name}.ttf",
+        f"/System/Library/AssetsV2/com_apple_MobileAsset_Font6/{font_name}.ttc",
+    ]
+    
+    # Apple SD Gothic Neo의 실제 경로 (macOS 기본)
+    macos_font_aliases = {
+        "Apple SD Gothic Neo": "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        "AppleGothic": "/System/Library/Fonts/AppleGothic.ttf",
+        "MalgunGothic": "/Library/Fonts/MalgunGothic.ttf",  # Windows 폰트, macOS에 없을 수 있음
+    }
+    
+    if font_name in macos_font_aliases:
+        path = macos_font_aliases[font_name]
+        if os.path.exists(path):
+            return path
+    
+    # 일반 경로 검색
+    for path in font_search_paths:
+        if os.path.exists(path):
+            return path
+    
+    # matplotlib에서 폰트 파일 경로 찾기 시도
+    try:
+        import matplotlib.font_manager as fm
+        for font_path in fm.findSystemFonts():
+            try:
+                prop = fm.FontProperties(fname=font_path)
+                if prop.get_name() == font_name:
+                    return font_path
+            except Exception:
+                continue
+    except ImportError:
+        pass
+    
+    return None

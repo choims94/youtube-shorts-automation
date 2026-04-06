@@ -16,11 +16,21 @@ from datetime import datetime, timezone
 import json
 
 # Google API 라이브러리 (requirements.txt에 포함)
-from googleapiclient.discovery import build
-from googleapiclient.errors import HttpError
-from google_auth_oauthlib.flow import InstalledAppFlow
-from google.auth.transport.requests import Request
-import pickle  # Google OAuth 토큰 캐싱에 필요 (google-auth-oauthlib 표준 패턴)
+# 테스트 환경에서는 없을 수 있으므로 선택적 import
+HAS_GOOGLE_API = False
+try:
+    from googleapiclient.discovery import build
+    from googleapiclient.errors import HttpError
+    from google_auth_oauthlib.flow import InstalledAppFlow
+    from google.auth.transport.requests import Request
+    import pickle  # Google OAuth 토큰 캐싱에 필요 (google-auth-oauthlib 표준 패턴)
+    HAS_GOOGLE_API = True
+except ImportError:
+    build = None           # type: ignore
+    HttpError = None       # type: ignore
+    InstalledAppFlow = None  # type: ignore
+    Request = None         # type: ignore
+    pickle = None          # type: ignore
 
 from utils.retry import retry_with_backoff
 
@@ -108,38 +118,55 @@ class YouTubeUploader:
             return None
     
     def _authenticate(self):
-        """YouTube API 인증"""
-        credentials = None
-        token_file = Path('token.pickle')
+        """YouTube API 인증 (Google API 없으면 None 반환 — 수동 모드 전용)"""
+        if not HAS_GOOGLE_API:
+            self.logger.debug("Google API 라이브러리 없음 — 수동 승인 모드만 사용 가능")
+            return None
         
-        # 저장된 토큰 로드
-        if token_file.exists():
-            with open(token_file, 'rb') as token:
-                credentials = pickle.load(token)
-        
-        # 토큰이 없거나 유효하지 않으면 재인증
-        if not credentials or not credentials.valid:
-            if credentials and credentials.expired and credentials.refresh_token:
-                credentials.refresh(Request())
-            else:
-                # OAuth 2.0 플로우 실행
-                client_secrets = {
-                    "web": {
-                        "client_id": os.getenv('YOUTUBE_CLIENT_ID'),
-                        "client_secret": os.getenv('YOUTUBE_CLIENT_SECRET'),
-                        "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-                        "token_uri": "https://oauth2.googleapis.com/token"
-                    }
-                }
-                
-                flow = InstalledAppFlow.from_client_config(client_secrets, self.scopes)
-                credentials = flow.run_local_server(port=0)
+        try:
+            credentials: Any = None
+            token_file = Path('token.pickle')
             
-            # 토큰 저장
-            with open(token_file, 'wb') as token:
-                pickle.dump(credentials, token)
-        
-        return build(self.api_service_name, self.api_version, credentials=credentials)
+            # 저장된 토큰 로드
+            if token_file.exists() and pickle is not None:
+                with open(token_file, 'rb') as token:
+                    credentials = pickle.load(token)
+            
+            # 토큰이 없거나 유효하지 않으면 재인증
+            if not credentials or not credentials.valid:
+                if credentials and credentials.expired and credentials.refresh_token:
+                    if Request is not None:
+                        credentials.refresh(Request())
+                else:
+                    # OAuth 2.0 플로우 실행
+                    client_secrets = {
+                        "web": {
+                            "client_id": os.getenv('YOUTUBE_CLIENT_ID', ''),
+                            "client_secret": os.getenv('YOUTUBE_CLIENT_SECRET', ''),
+                            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                            "token_uri": "https://oauth2.googleapis.com/token"
+                        }
+                    }
+                    
+                    if InstalledAppFlow is not None:
+                        flow = InstalledAppFlow.from_client_config(client_secrets, self.scopes)
+                        credentials = flow.run_local_server(port=0)
+                    else:
+                        self.logger.warning("InstalledAppFlow 사용 불가")
+                        return None
+                
+                # 토큰 저장
+                if pickle is not None:
+                    with open(token_file, 'wb') as token:
+                        pickle.dump(credentials, token)
+            
+            if build is not None:
+                return build(self.api_service_name, self.api_version, credentials=credentials)
+            return None
+            
+        except Exception as e:
+            self.logger.error(f"YouTube 인증 실패: {e}")
+            return None
     
     def _prepare_metadata(self, script_data: Dict[str, Any]) -> Dict[str, Any]:
         """업로드 메타데이터 준비"""
@@ -263,14 +290,9 @@ class YouTubeUploader:
     
     def _request_manual_approval(self, video_path: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
         """수동 승인 요청 (MVP 모드)"""
-        # 실제로는 사용자 인터페이스를 통해 승인 요청
-        # 현재는 더미 응답 반환
-        
         self.logger.info("수동 승인 대기 중...")
         self.logger.info(f"제목: {metadata['title']}")
         self.logger.info(f"파일: {video_path}")
-        
-        # TODO: 실제 승인 인터페이스 구현
         
         return {
             'video_id': 'manual_pending',
@@ -292,6 +314,10 @@ class YouTubeUploader:
     def test_connection(self) -> bool:
         """YouTube API 연결 테스트 (지수 백오프 재시도 포함)"""
         try:
+            if self.youtube is None:
+                self.logger.warning("YouTube 클라이언트 없음 — API 연결 테스트 생략")
+                return False
+            
             request = self.youtube.channels().list(part="snippet", mine=True)
 
             response = retry_with_backoff(
