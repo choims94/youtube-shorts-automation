@@ -17,6 +17,7 @@ import json
 import re
 
 from .claude_client import ClaudeClient, GenerationRequest
+from .prompt_manager import PromptManager
 
 
 @dataclass
@@ -47,16 +48,15 @@ class ScriptData:
 class ScriptGenerator:
     """스크립트 생성기"""
     
-    def __init__(self, claude_client: ClaudeClient, config: Dict[str, Any]):
+    def __init__(self, claude_client: ClaudeClient, config: Dict[str, Any],
+                 prompt_manager: Optional[PromptManager] = None):
         self.claude = claude_client
         self.config = config
         self.logger = logging.getLogger(self.__class__.__name__)
-        
+        self.prompts = prompt_manager or claude_client.prompts
+
         # 포맷별 설정
         self.format_configs = config.get('content_formats', {})
-        
-        # 시스템 프롬프트 로드
-        self.system_prompts = self._load_system_prompts()
         
         # 생성 통계
         self.generation_stats = {
@@ -87,7 +87,7 @@ class ScriptGenerator:
             script_response = self.claude.generate_script(
                 trading_data=trading_data,
                 content_format=content_format,
-                system_prompt=self.system_prompts.get('script', '')
+                system_prompt=self.prompts.get('script_system')
             )
 
             script = script_response.content
@@ -126,40 +126,6 @@ class ScriptGenerator:
         except Exception as e:
             self.logger.error(f"스크립트 생성 실패: {e}")
             raise
-    
-    def _load_system_prompts(self) -> Dict[str, str]:
-        """시스템 프롬프트 로드"""
-        prompts = {}
-        
-        # 기본 스크립트 시스템 프롬프트
-        prompts['script'] = """
-당신은 자동매매봇 개발자이자 YouTube 쇼츠 콘텐츠 크리에이터입니다.
-
-핵심 원칙:
-1. 투자 조언 절대 금지 - 순수한 개발 경험 공유
-2. 솔직하고 자연스러운 톤 - 실패도 포함
-3. 교육적 가치 필수 - 시청자가 배울 수 있는 내용
-4. 법적 안전성 최우선 - 모든 표현 신중히
-
-한국어 자연스러운 표현:
-- "어? 오늘 봇이 좀 이상한데요?"
-- "아 이거 왜 이렇게 나왔지?"
-- "개발하면서 배운 점은..."
-- "다음번엔 이렇게 개선해보려고요"
-
-금지 표현:
-- 투자 추천, 매수/매도 시점 제시
-- 수익 보장, "무조건" 같은 확정적 표현
-- 과도한 수익률 강조
-- 따라하라는 지시
-
-필수 포함:
-- 실험적/개인적 프로젝트임을 명시
-- 교육 목적 또는 개발 경험 공유임을 강조
-- 투자 결정은 개인 책임임을 언급
-"""
-        
-        return prompts
     
     def _estimate_duration(self, script: str) -> int:
         """스크립트 예상 읽기 시간 계산 (초)"""

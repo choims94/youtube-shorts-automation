@@ -16,6 +16,7 @@ from anthropic import Anthropic, APIConnectionError, APITimeoutError, RateLimitE
 from dataclasses import dataclass
 
 from utils.retry import retry_with_backoff
+from content_generation.prompt_manager import PromptManager
 
 
 @dataclass
@@ -41,8 +42,11 @@ class GenerationResponse:
 class ClaudeClient:
     """Claude API 클라이언트"""
 
-    def __init__(self, config: Dict[str, Any] = None):
+    def __init__(self, config: Dict[str, Any] = None, prompt_manager: Optional[PromptManager] = None):
         self.logger = logging.getLogger(self.__class__.__name__)
+
+        # 프롬프트 매니저 초기화
+        self.prompts = prompt_manager or PromptManager()
 
         # API 키 설정
         api_key = os.getenv('ANTHROPIC_API_KEY')
@@ -164,14 +168,15 @@ class ClaudeClient:
         # 거래 데이터를 프롬프트에 적합한 형태로 변환
         data_summary = self._format_trading_data_for_prompt(trading_data)
         
-        # 포맷별 프롬프트 템플릿
-        format_prompts = {
-            'format_a': self._get_format_a_prompt(),
-            'format_b': self._get_format_b_prompt(), 
-            'format_c': self._get_format_c_prompt()
+        # 포맷별 프롬프트 템플릿 (PromptManager에서 로드)
+        format_prompt_names = {
+            'format_a': 'format_a_script',
+            'format_b': 'format_b_script',
+            'format_c': 'format_c_script',
         }
-        
-        base_prompt = format_prompts.get(content_format, format_prompts['format_b'])
+
+        prompt_name = format_prompt_names.get(content_format, 'format_b_script')
+        base_prompt = self.prompts.get(prompt_name)
         
         # 최종 프롬프트 구성
         final_prompt = f"""
@@ -203,29 +208,11 @@ class ClaudeClient:
         Returns:
             제목 후보 5개
         """
-        prompt = f"""
-다음 YouTube Shorts 대본에 적합한 제목을 5개 생성해주세요.
+        prompt = self.prompts.get("title_user", script=script[:500])
 
-대본:
-{script[:500]}...
-
-요구사항:
-1. 한국어로 작성
-2. 40-60자 길이
-3. 클릭유도 요소 포함 (적당한 수준)
-4. 법적으로 안전한 표현
-5. "투자조언" 뉘앙스 절대 금지
-
-제목1:
-제목2:
-제목3:
-제목4:
-제목5:
-"""
-        
         request = GenerationRequest(
             prompt=prompt,
-            system_prompt="당신은 유튜브 제목 전문가입니다. 클릭률을 높이면서도 법적으로 안전한 제목을 만들어주세요.",
+            system_prompt=self.prompts.get("title_system"),
             max_tokens=500,
             temperature=0.8,
             model_type="haiku"  # 간단한 작업이므로 Haiku 사용
@@ -254,31 +241,11 @@ class ClaudeClient:
         Returns:
             안전성 검토 결과
         """
-        prompt = f"""
-다음 YouTube Shorts 콘텐츠를 한국의 투자자문업법 관점에서 검토해주세요.
+        prompt = self.prompts.get("safety_user", content=content)
 
-콘텐츠:
-{content}
-
-검토 항목:
-1. 투자 권유 표현 포함 여부
-2. 수익 보장 표현 포함 여부  
-3. 구체적 매매 시점 제시 여부
-4. 법적 위험도 (낮음/보통/높음)
-5. 수정 권장사항
-
-JSON 형태로 답변해주세요:
-{{
-    "safe": true/false,
-    "risk_level": "낮음/보통/높음",
-    "issues_found": ["발견된 문제점들"],
-    "recommendations": ["수정 권장사항들"]
-}}
-"""
-        
         request = GenerationRequest(
             prompt=prompt,
-            system_prompt="당신은 금융 콘텐츠 법무 검토 전문가입니다. 한국의 자본시장법과 투자자문업법을 기준으로 엄격하게 검토해주세요.",
+            system_prompt=self.prompts.get("safety_system"),
             max_tokens=800,
             temperature=0.3,  # 일관성 있는 검토를 위해 낮은 temperature
             model_type="haiku"
@@ -332,74 +299,6 @@ JSON 형태로 답변해주세요:
         
         return summary
     
-    def _get_format_a_prompt(self) -> str:
-        """포맷A (실적공개형) 프롬프트"""
-        return """
-당신은 자동매매봇 개발자입니다. 실제 거래 결과를 솔직하고 흥미롭게 공유하는 YouTube Shorts 대본을 작성해주세요.
-
-스타일:
-- 친근하고 솔직한 톤
-- "어? 오늘 봇이..." 같은 자연스러운 시작
-- 수익뿐만 아니라 손실도 솔직하게 공유
-- 기술적 설명 포함
-
-구조 (총 45-60초):
-1. 훅 (0-3초): 오늘의 결과 미리보기
-2. 전개 (3-45초): 실제 거래 분석
-3. 마무리 (45-60초): 교훈 + 면책고지
-
-반드시 포함:
-- "투자 조언이 아닌 개발 경험 공유입니다"
-- 구체적 수치는 정확히
-- 실패 시에도 배운 점 강조
-"""
-
-    def _get_format_b_prompt(self) -> str:
-        """포맷B (교육/기술공유형) 프롬프트"""
-        return """
-당신은 자동매매 알고리즘 개발자입니다. 기술적 깊이가 있는 교육 콘텐츠로 YouTube Shorts 대본을 작성해주세요.
-
-스타일:
-- 교육적이고 전문적인 톤
-- "오늘은 RSI 전략에 대해..." 같은 시작
-- 기술적 원리 설명
-- 코드나 로직 언급
-
-구조 (총 45-60초):
-1. 훅 (0-3초): 기술적 질문 제기
-2. 전개 (3-45초): 알고리즘 원리 설명
-3. 마무리 (45-60초): 한계점 + 면책고지
-
-반드시 포함:
-- "교육 목적의 기술 공유입니다"
-- 알고리즘 작동 원리
-- 한계점과 리스크 언급
-- 실험적 성격 강조
-"""
-
-    def _get_format_c_prompt(self) -> str:
-        """포맷C (실패분석형) 프롬프트"""
-        return """
-당신은 정직한 개발자입니다. 실패와 버그를 솔직하게 공유하며 배움을 얻는 YouTube Shorts 대본을 작성해주세요.
-
-스타일:
-- 솔직하고 겸손한 톤
-- "아... 오늘 망했네요" 같은 시작
-- 실패 원인 분석
-- 개선 계획 공유
-
-구조 (총 45-60초):
-1. 훅 (0-3초): 실패 고백
-2. 전개 (3-45초): 원인 분석 + 디버깅 과정
-3. 마무리 (45-60초): 개선 계획 + 면책고지
-
-반드시 포함:
-- "실패도 배움의 과정입니다"
-- 구체적 실패 원인
-- 다음 개선 방향
-- 실험적 프로젝트임을 강조
-"""
-
     def _calculate_cost(self, model_type: str, input_tokens: int, output_tokens: int) -> float:
         """비용 계산"""
         costs = self.costs[model_type]
