@@ -125,7 +125,10 @@ class YouTubeUploader:
         
         try:
             credentials: Any = None
-            token_file = Path('token.pickle')
+            # token.pickle은 사용자 홈 디렉토리의 .hermes에 저장 (절대 노출 안됨)
+            token_dir = Path.home() / '.hermes' / 'youtube_oauth'
+            token_dir.mkdir(parents=True, exist_ok=True)
+            token_file = token_dir / 'token.pickle'
             
             # 저장된 토큰 로드
             if token_file.exists() and pickle is not None:
@@ -155,10 +158,14 @@ class YouTubeUploader:
                         self.logger.warning("InstalledAppFlow 사용 불가")
                         return None
                 
-                # 토큰 저장
+                # 토큰 저장 (권한 제한: 600)
                 if pickle is not None:
                     with open(token_file, 'wb') as token:
                         pickle.dump(credentials, token)
+                    try:
+                        os.chmod(token_file, 0o600)  # 소유자만 읽기/쓰기
+                    except OSError:
+                        self.logger.warning(f"토큰 파일 권한 설정 실패: {token_file}")
             
             if build is not None:
                 return build(self.api_service_name, self.api_version, credentials=credentials)
@@ -256,6 +263,10 @@ class YouTubeUploader:
     
     def _execute_upload(self, video_path: str, body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """실제 업로드 실행 (지수 백오프 재시도 포함)"""
+        if self.youtube is None:
+            self.logger.error("YouTube 클라이언트가 초기화되지 않음")
+            return None
+        
         try:
             from googleapiclient.http import MediaFileUpload
 
