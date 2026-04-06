@@ -21,6 +21,8 @@ import matplotlib.font_manager as fm
 import numpy as np
 
 from content_generation.tts_engine import TTSEngine
+from utils.korean_font_manager import setup_korean_font
+from utils.korean_tts_optimizer import optimize_tts_text
 
 
 class VideoComposer:
@@ -130,8 +132,12 @@ class VideoComposer:
 
         self.logger.info(f"TTS 음성 생성 시작 (텍스트 길이: {len(script)}자)")
 
+        # 한국어 TTS 발음 최적화
+        optimized_script = optimize_tts_text(script)
+        self.logger.info(f"TTS 텍스트 최적화 완료: {len(optimized_script)}자")
+
         result_path = self.tts_engine.generate_speech_sync(
-            text=script,
+            text=optimized_script,
             output_path=audio_path
         )
 
@@ -179,8 +185,9 @@ class VideoComposer:
         """텍스트 오버레이 생성"""
         clips = []
         
-        # 면책 고지 추가
-        disclaimer_text = "투자 조언 아님"
+        # 면책 고지 추가 (한국어 법적 용어)
+        from utils.korean_title_optimizer import KoreanLegalTerms
+        disclaimer_text = KoreanLegalTerms.get_disclaimer("investment_advice")
         disclaimer_clip = TextClip(
             disclaimer_text,
             fontsize=24,
@@ -204,8 +211,11 @@ class VideoComposer:
         return clips
     
     def _generate_profit_chart(self, trading_stats: Dict[str, Any]) -> Optional[str]:
-        """수익률 차트 생성"""
+        """수익률 차트 생성 (한국어 폰트 자동 설정)"""
         try:
+            # 한국어 폰트 설정 (한 번만 실행)
+            setup_korean_font()
+            
             # 더미 데이터로 차트 생성
             profit_pct = trading_stats.get('total_profit_pct', 0)
             win_rate = trading_stats.get('win_rate', 0)
